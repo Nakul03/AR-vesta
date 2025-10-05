@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>AR Earth & Asteroid Impact - Adjustable Diameters & Dynamic Orbit</title>
+  <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/AR-js-org/AR.js/aframe/build/aframe-ar-nft.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/aframevr/aframe-particle-system-component/dist/aframe-particle-system-component.min.js"></script>
+
+  <style>
+    body { margin:0; overflow:hidden; font-family: Arial; }
+    #controls {
+      position:absolute; top:10px; left:10px; z-index:2;
+      background: rgba(255,255,255,0.85); padding:10px; border-radius:5px;
+      width: 270px;
+    }
+    #controls label{ display:block; margin-top:5px;}
+    #controls input, #controls select, #controls button{ width:100%; margin-top:3px;}
+    #damageOverlay{margin-top:10px; color:red; font-weight:bold; white-space: pre-line;}
+    #cameraPrompt{
+      position: absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+      background: rgba(0,0,0,0.8); color: #fff; padding:20px; border-radius:10px; text-align:center;
+      font-size: 16px;
+    }
+    .unit-label { font-size: 12px; color: #555; }
+  </style>
+</head>
+<body>
+
+<div id="cameraPrompt">
+  To start the AR simulation, please allow camera access.<br><br>
+  <button id="allowCameraBtn">Allow Camera</button>
+</div>
+
+<div id="controls" style="display:none;">
+  <label>Asteroid:</label>
+  <select id="asteroidDropdown"><option value="">Select</option></select>
+
+  <label>Orbit Speed: <span id="speedValue">1</span> <span class="unit-label">(km/s)</span></label>
+  <input type="range" id="speedControl" min="0.1" max="3" step="0.1" value="1">
+
+  <label>Diameter: <span id="diameterValue">0.2</span> <span class="unit-label">(km)</span></label>
+  <input type="range" id="diameterControl" min="0.05" max="0.5" step="0.01" value="0.2">
+  <div class="unit-label" style="margin-bottom:5px;">
+    *Diameter is in kilometers because real asteroids are very large compared to Earth units.
+  </div>
+
+  <label>Inclination: <span id="inclinationValue">0</span> <span class="unit-label">(°)</span></label>
+  <input type="range" id="inclinationControl" min="0" max="90" step="1" value="0">
+
+  <button id="impactButton">Impact</button>
+  <button id="resetButton">Reset Simulation</button>
+  <div id="damageOverlay"></div>
+</div>
+
+<a-scene
+  embedded
+  vr-mode-ui="enabled: false"
+  arjs="trackingMethod: best; sourceType: webcam; debugUIEnabled: false;"
+  style="display:none;"
+  id="arScene">
+  
+  <a-entity light="type: ambient; color: #888"></a-entity>
+  <a-entity light="type: directional; color: #fff; intensity: 1.2" position="1 1 1"></a-entity>
+
+  <a-entity id="worldAnchor" position="0 0 -3"></a-entity>
+  <a-entity camera look-controls></a-entity>
+</a-scene>
+
+<script>
+const allowCameraBtn = document.getElementById('allowCameraBtn');
+const cameraPrompt = document.getElementById('cameraPrompt');
+const arScene = document.getElementById('arScene');
+const controlsDiv = document.getElementById('controls');
+
+const asteroidDropdown = document.getElementById('asteroidDropdown');
+const speedControl = document.getElementById('speedControl');
+const diameterControl = document.getElementById('diameterControl');
+const inclinationControl = document.getElementById('inclinationControl');
+const impactButton = document.getElementById('impactButton');
+const resetButton = document.getElementById('resetButton');
+const damageOverlay = document.getElementById('damageOverlay');
+
+const speedValue = document.getElementById('speedValue');
+const diameterValue = document.getElementById('diameterValue');
+const inclinationValue = document.getElementById('inclinationValue');
+
+let baseOrbitSpeed = parseFloat(speedControl.value);
+let asteroid;
+let asteroidTrail;
+let earth;
+let orbitRing;
+let angle = 0;
+let orbitRadius = 1.2;
+let orbitInclination = parseFloat(inclinationControl.value);
+let asteroidsData = [];
+let orbitPaused = false;
+let scale = 1;
+let asteroidBaseDiameter = 0.2; // in km
+let storyTimeouts = [];
+
+// ---------- CAMERA PERMISSION ----------
+allowCameraBtn.addEventListener('click', async () => {
+  try {
+    await navigator.mediaDevices.getUserMedia({ video: true });
+    cameraPrompt.style.display = 'none';
+    arScene.style.display = '';
+    controlsDiv.style.display = '';
+  } catch(err) {
+    alert('Camera access is required to start AR simulation.');
+    console.warn(err);
+  }
+});
+
+// ---------- PINCH & SCROLL TO ZOOM ----------
+let anchor = document.getElementById('worldAnchor');
+let initialDist = null;
+arScene.addEventListener('touchmove', function(e){
+  if(e.touches.length == 2){
+    let dx = e.touches[0].clientX - e.touches[1].clientX;
+    let dy = e.touches[0].clientY - e.touches[1].clientY;
+    let dist = Math.sqrt(dx*dx + dy*dy);
+    if(initialDist){
+      let scaleFactor = dist / initialDist;
+      scale *= scaleFactor;
+      scale = Math.min(Math.max(scale, 0.5), 3);
+      anchor.setAttribute('scale', `${scale} ${scale} ${scale}`);
+    }
+    initialDist = dist;
+    e.preventDefault();
+  }
+});
+arScene.addEventListener('touchend', function(e){ if(e.touches.length<2) initialDist = null; });
+arScene.addEventListener('wheel', function(e){
+  e.preventDefault();
+  scale += e.deltaY * -0.001;
+  scale = Math.min(Math.max(scale, 0.5), 3);
+  anchor.setAttribute('scale', `${scale} ${scale} ${scale}`);
+});
+
+// ---------- CREATE EARTH ----------
+function createEarth() {
+  earth = document.createElement('a-sphere');
+  earth.setAttribute('radius', '0.5');
+  earth.setAttribute('position','0 0 0');
+  earth.setAttribute('material', {color: '#3498db', metalness:0.1, roughness:0.8, shader:'standard'});
+
+  const land1 = document.createElement('a-sphere');
+  land1.setAttribute('radius','0.2'); land1.setAttribute('position','0.2 0.1 0.1');
+  land1.setAttribute('material','color: #2ecc71; metalness:0.1; roughness:0.9');
+  earth.appendChild(land1);
+
+  const land2 = document.createElement('a-sphere');
+  land2.setAttribute('radius','0.15'); land2.setAttribute('position','-0.15 -0.05 0.2');
+  land2.setAttribute('material','color: #27ae60; metalness:0.1; roughness:0.9');
+  earth.appendChild(land2);
+
+  earth.setAttribute('animation', {property:'rotation', to:'0 360 0', loop:true, dur:30000, easing:'linear'});
+  anchor.appendChild(earth);
+}
+
+// ---------- CREATE ASTEROID ----------
+function createAsteroid() {
+  asteroid = document.createElement('a-sphere');
+  asteroid.setAttribute('radius','0.2');
+  asteroid.setAttribute('position', `${orbitRadius} 0 0`);
+  asteroid.setAttribute('color','#C0C0C0');
+  asteroid.setAttribute('material', 
+    'shader: standard; metalness: 1; roughness: 0.3; normalMap: url(https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/textures/waternormals.jpg); normalScale: 2 2;');
+  anchor.appendChild(asteroid);
+
+  asteroidTrail = document.createElement('a-entity');
+  asteroidTrail.setAttribute('particle-system', {
+    preset: 'dust',
+    particleCount: 300,
+    color: '#FF4500,#FFA500,#FFFF00',
+    size: 0.05,
+    velocityValue: '0 0 -0.2',
+    accelerationValue: '0 -0.05 0',
+    duration: 1.5
+  });
+  asteroidTrail.setAttribute('position', `${orbitRadius} 0 0`);
+  anchor.appendChild(asteroidTrail);
+}
+
+// ---------- CREATE ORBIT RING ----------
+function createOrbitRing() {
+  orbitRing = document.createElement('a-ring');
+  orbitRing.setAttribute('radius-inner', orbitRadius-0.01);
+  orbitRing.setAttribute('radius-outer', orbitRadius+0.01);
+  orbitRing.setAttribute('rotation', `90 0 0`);
+  orbitRing.setAttribute('color', '#ffffff');
+  orbitRing.setAttribute('material','opacity:0.2; shader: flat');
+  anchor.appendChild(orbitRing);
+}
+
+// ---------- ORBIT ANIMATION ----------
+function orbit() {
+  if (!asteroid || orbitPaused) return;
+  angle += 0.02 * baseOrbitSpeed;
+  const radIncl = orbitInclination * (Math.PI/180);
+  const x = orbitRadius * Math.cos(angle);
+  const y = orbitRadius * Math.sin(angle) * Math.sin(radIncl);
+  const z = orbitRadius * Math.sin(angle) * Math.cos(radIncl);
+  asteroid.setAttribute('position', `${x} ${y} ${z}`);
+  asteroidTrail.setAttribute('position', `${x} ${y} ${z}`);
+  if(orbitRing) orbitRing.setAttribute('rotation', `90 ${orbitInclination} 0`);
+  requestAnimationFrame(orbit);
+}
+
+// ---------- SLIDERS ----------
+speedControl.addEventListener('input', () => {
+  baseOrbitSpeed = parseFloat(speedControl.value);
+  speedValue.textContent = baseOrbitSpeed.toFixed(2);
+});
+diameterControl.addEventListener('input', () => {
+  const val = parseFloat(diameterControl.value);
+  if(asteroid){
+    asteroid.setAttribute('scale', `${val} ${val} ${val}`);
+    asteroidTrail.setAttribute('scale', `${val} ${val} ${val}`);
+  }
+  diameterValue.textContent = val.toFixed(3);
+});
+inclinationControl.addEventListener('input', () => {
+  orbitInclination = parseFloat(inclinationControl.value);
+  inclinationValue.textContent = orbitInclination.toFixed(0);
+});
+
+// ---------- STORY MODE ----------
+function displayStoryAnimated(lines, index=0) {
+  if(index >= lines.length) return;
+  damageOverlay.innerHTML += lines[index] + "\n";
+  const timeout = setTimeout(() => displayStoryAnimated(lines, index+1), 1500);
+  storyTimeouts.push(timeout);
+}
+function speakStory(lines, index=0) {
+  if(index >= lines.length) return;
+  const utter = new SpeechSynthesisUtterance(lines[index]);
+  utter.rate = 0.9;
+  utter.pitch = 1;
+  utter.voice = speechSynthesis.getVoices().find(v => v.lang.includes('en')) || null;
+  utter.onend = () => speakStory(lines, index+1);
+  speechSynthesis.speak(utter);
+}
+
+// ---------- IMPACT BUTTON ----------
+impactButton.addEventListener('click', () => {
+  if(!asteroid) return;
+  orbitPaused = true;
+  asteroid.removeAttribute('animation');
+
+  const pos = {x:0, y:0, z:0};
+  const diameter = parseFloat(diameterControl.value);
+  const speed = parseFloat(speedControl.value);
+  const inclination = parseFloat(inclinationControl.value);
+
+  const energyMT = (0.5 * Math.pow(diameter*1000,3) * Math.pow(speed*1000,2)/4.184e15).toFixed(2); 
+  const craterKm = (diameter*5*speed).toFixed(2);
+
+  const storyLines = [
+    `💥 Asteroid Impact Initiated!`,
+    `Diameter: ${diameter} km, Velocity: ${speed} km/s, Inclination: ${inclination}°`,
+    `Energy Released: ${energyMT} Megatons`,
+    `Estimated Crater Size: ${craterKm} km`,
+    `The sky turns fiery as the asteroid slams into Earth...`,
+    `Ground shakes violently, dust and rock fly into the atmosphere...`,
+    `A chilling scene unfolds, reminiscent of past catastrophic asteroid impacts.`
+  ];
+
+  asteroid.setAttribute('animation', {
+    property:'position',
+    to:`${pos.x} ${pos.y} ${pos.z}`,
+    dur:2000,
+    easing:'easeInOutQuad'
+  });
+
+  damageOverlay.innerHTML = '';
+  storyTimeouts = [];
+  displayStoryAnimated(storyLines);
+  speakStory(storyLines);
+});
+
+// ---------- RESET BUTTON ----------
+resetButton.addEventListener('click', () => {
+  speechSynthesis.cancel();
+  storyTimeouts.forEach(t => clearTimeout(t));
+  storyTimeouts = [];
+  damageOverlay.innerHTML = '';
+
+  orbitPaused = false;
+  angle = 0;
+
+  asteroid.removeAttribute('animation');
+  asteroid.setAttribute('position', `${orbitRadius} 0 0`);
+  asteroid.setAttribute('scale', `${diameterControl.value} ${diameterControl.value} ${diameterControl.value}`);
+
+  orbit();
+});
+
+// ---------- NASA NEO API ----------
+async function fetchAsteroids() {
+  const apiKey = 'NHPtmmQW98f68U57yRk7WljMlugkWbdF9DplbbCa';
+  try {
+    const res = await fetch(`https://api.nasa.gov/neo/rest/v1/neo/browse?api_key=${apiKey}`);
+    const data = await res.json();
+    asteroidsData = data.near_earth_objects;
+    asteroidsData.forEach(obj => {
+      const option = document.createElement('option');
+      option.value = obj.id;
+      option.textContent = obj.name;
+      asteroidDropdown.appendChild(option);
+    });
+  } catch(err) {
+    console.warn('NASA API fetch failed:', err);
+  }
+}
+
+// ---------- ASTEROID SELECTION ----------
+asteroidDropdown.addEventListener('change', ()=>{
+  orbitPaused = false;
+  angle = 0;
+
+  const selectedAsteroid = asteroidsData.find(a => a.id === asteroidDropdown.value);
+  if(selectedAsteroid){
+    const estMin = selectedAsteroid.estimated_diameter.kilometers.estimated_diameter_min;
+    const estMax = selectedAsteroid.estimated_diameter.kilometers.estimated_diameter_max;
+    asteroidBaseDiameter = (estMin + estMax)/2;
+
+    // Scale to scene units (max 0.5 Earth radius)
+    let sceneDiameter = asteroidBaseDiameter / 10; 
+    sceneDiameter = Math.min(sceneDiameter, 0.5);
+
+    diameterControl.min = (sceneDiameter*0.5).toFixed(3);
+    diameterControl.max = (sceneDiameter*2).toFixed(3);
+    diameterControl.step = (sceneDiameter*0.01).toFixed(3);
+    diameterControl.value = sceneDiameter.toFixed(3);
+    diameterValue.textContent = diameterControl.value;
+
+    if(asteroid) {
+      asteroid.setAttribute('scale', `${sceneDiameter} ${sceneDiameter} ${sceneDiameter}`);
+
+      // ----- Update orbit radius dynamically -----
+      const margin = 0.1; 
+      orbitRadius = 0.5 + (sceneDiameter/2) + margin;
+      asteroid.setAttribute('position', `${orbitRadius} 0 0`);
+
+      if(orbitRing){
+        orbitRing.setAttribute('radius-inner', orbitRadius-0.01);
+        orbitRing.setAttribute('radius-outer', orbitRadius+0.01);
+      }
+    }
+  }
+});
+
+// ---------- INIT ----------
+createEarth();
+createAsteroid();
+createOrbitRing();
+orbit();
+fetchAsteroids();
+</script>
+</body>
+</html>
