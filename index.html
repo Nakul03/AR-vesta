@@ -299,7 +299,7 @@ resetButton.addEventListener('click', () => {
 
 // ---------- NASA NEO API ----------
 async function fetchAsteroids() {
-  const apiKey = 'NHPtmmQW98f68U57yRk7WljMlugkWbdF9DplbbCa';
+  const apiKey = 'DEMO_KEY';
   try {
     const res = await fetch(`https://api.nasa.gov/neo/rest/v1/neo/browse?api_key=${apiKey}`);
     const data = await res.json();
